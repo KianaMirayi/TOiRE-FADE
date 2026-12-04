@@ -1,4 +1,7 @@
-# TOiRE-FADE：键位矩阵与模块契约（契约 v1 · 冻结）
+# TOiRE-FADE：键位矩阵与模块契约（契约 v1 · 历史基线）
+
+> [!NOTE]
+> **历史契约说明**：本文档保留了早期五页（`FADER / MIX / PARAM / TRANSPORT / SETUP`）契约与 MCU 常量参考。经 Resona Box 固件 1.05 实机联调后，UI 已收敛为**无模式冲突的单页双协议控制台**（鼠标选轨，`E1` = Rewind/Solo-Mute/Loop，`E2` = 变速推子/Play-Stop/Long Fine 0.1 dB，并新增 `MCU_IN_FP8_TEXT` / `MCU_IN_FP8_MODE` 原生 FP8 协议支持）。当前实机键位与模块行为请以 [README.md](../../README.md)、`src/ui/ui.c` 和 `src/daw/daw.c` 为准。
 
 > Pass 4 起草，Pass 6 按双方复审意见修订并冻结。改动协议见 §9。
 > 代码按这份文档并行开工；任何偏离先改这里，并在 §9 记一行。

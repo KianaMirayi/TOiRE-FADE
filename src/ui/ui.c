@@ -42,10 +42,16 @@ static void copy_str(char *dst, uint32_t cap, const char *src)
     dst[i] = '\0';
 }
 
+static int ui_time_reached(uint32_t now, uint32_t due)
+{
+    return (int32_t)(now - due) >= 0;
+}
+
 static void show_toast(ui_state *st, const char *msg, uint8_t alert)
 {
     copy_str(st->toast_text, sizeof(st->toast_text), msg);
     st->toast_alert = alert;
+    st->toast_active = 1u;
     st->toast_until = st->now_ms + TOAST_DURATION_MS;
     st->full_dirty = 1u;
 }
@@ -61,19 +67,55 @@ static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi)
     return v;
 }
 
-static int has_digit(const char *s)
+static int looks_like_db(const char *s)
 {
     uint32_t i = 0u;
-    if (!s) {
+    int has_dig = 0;
+    int has_dot = 0;
+
+    if (!s || s[0] == '\0') {
+        return 0;
+    }
+    if (s[i] == '-' || s[i] == '+') {
+        ++i;
+    }
+    if ((s[i] == 'i' || s[i] == 'I') &&
+        (s[i + 1u] == 'n' || s[i + 1u] == 'N') &&
+        (s[i + 2u] == 'f' || s[i + 2u] == 'F')) {
+        return 1;
+    }
+    if ((s[i] == 'o' || s[i] == 'O') && (s[i + 1u] == 'o' || s[i + 1u] == 'O')) {
+        return 1;
+    }
+    if (s[i] < '0' || s[i] > '9') {
         return 0;
     }
     while (s[i]) {
-        if (s[i] >= '0' && s[i] <= '9') {
-            return 1;
+        char c = s[i];
+        if (c >= '0' && c <= '9') {
+            has_dig = 1;
+            ++i;
+        } else if (c == '.' && !has_dot) {
+            has_dot = 1;
+            ++i;
+        } else if (c == ' ') {
+            ++i;
+        } else if ((c == 'd' || c == 'D') && (s[i + 1u] == 'b' || s[i + 1u] == 'B')) {
+            i += 2u;
+            while (s[i] == ' ') {
+                ++i;
+            }
+            return (s[i] == '\0' && has_dig) ? 1 : 0;
+        } else {
+            return 0;
         }
-        ++i;
     }
-    return 0;
+    return (has_dig && has_dot) ? 1 : 0;
+}
+
+static int is_alnum_ch(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
 /* Extract a compact dB token (e.g. "-6.0 dB", "+1.5dB", "-inf dB") from a 56-char LCD row. */
@@ -89,25 +131,32 @@ static int extract_db_from_row(const char row[56], char *out, uint32_t cap)
     while (full[i]) {
         char c = full[i];
         char next = full[i + 1u];
-        int is_num = ((c == '-' || c == '+') && ((next >= '0' && next <= '9') || next == 'i' || next == 'I')) ||
-                     (c >= '0' && c <= '9');
+        int boundary = (i == 0u || !is_alnum_ch(full[i - 1u]));
+        int is_num = boundary &&
+                     (((c == '-' || c == '+') &&
+                       ((next >= '0' && next <= '9') || next == 'i' || next == 'I' ||
+                        next == 'o' || next == 'O')) ||
+                      (c >= '0' && c <= '9'));
         if (is_num) {
             uint32_t start = i;
             uint32_t end = i;
             while (full[end] && (end - start) < 10u) {
                 char e = full[end];
                 if ((e >= '0' && e <= '9') || e == '.' || e == '-' || e == '+' ||
-                    e == ' ' || e == 'd' || e == 'B' || e == 'i' || e == 'n' || e == 'f' ||
-                    e == 'I' || e == 'N' || e == 'F') {
+                    e == ' ' || e == 'd' || e == 'B' || e == 'D' || e == 'b' ||
+                    e == 'i' || e == 'n' || e == 'f' || e == 'I' || e == 'N' || e == 'F' ||
+                    e == 'o' || e == 'O') {
                     ++end;
                 } else {
                     break;
                 }
             }
             ui_trim_copy(out, cap, full + start, end - start);
-            if (out[0] != '\0') {
+            if (looks_like_db(out)) {
                 return 1;
             }
+            i = end;
+            continue;
         }
         ++i;
     }
@@ -154,7 +203,7 @@ static void format_level_text(const resona_platform *P, const daw_view *v,
     daw_txt[0] = '\0';
     if (cfg->db_source == DAW_DB_DAW) {
         ui_trim_copy(daw_txt, sizeof(daw_txt), v->strip[f].value, 7u);
-        if (daw_txt[0] != '\0' && has_digit(daw_txt)) {
+        if (looks_like_db(daw_txt)) {
             copy_str(out, cap, daw_txt);
             return;
         }
@@ -327,6 +376,7 @@ static void trigger_rewind(ui_state *st, int32_t delta)
     }
     daw_rewind(delta);
     st->scrub_dir = (delta < 0) ? -1 : 1;
+    st->scrub_active = 1u;
     st->scrub_until = st->now_ms + SCRUB_BADGE_MS;
     st->full_dirty = 1u;
 }
@@ -378,7 +428,8 @@ static void draw_header(const ui_state *st, const resona_ui *ui, const daw_view 
     char buf[20];
     int32_t trk;
     uint16_t link_col;
-    uint8_t scrubbing = (st->scrub_dir != 0 && st->now_ms < st->scrub_until) ? 1u : 0u;
+    uint8_t scrubbing = (st->scrub_active && st->scrub_dir != 0 &&
+                         !ui_time_reached(st->now_ms, st->scrub_until)) ? 1u : 0u;
 
     ui_fill(ui, 0, 0, UI_W, 21, COL_HEADER);
     ui_fill(ui, 0, 21, UI_W, 1, COL_BORDER);
@@ -488,7 +539,8 @@ static void draw_fader_bay(const ui_state *st, const resona_ui *ui,
     uint16_t raw = v->strip[f].fader;
     uint8_t known = (v->strip[f].flags & DAW_FADER_KNOWN) ? 1u : 0u;
     uint8_t touching = (v->touch != DAW_TOUCH_STATE_OFF) ? 1u : 0u;
-    uint8_t scrubbing = (st->scrub_dir != 0 && st->now_ms < st->scrub_until) ? 1u : 0u;
+    uint8_t scrubbing = (st->scrub_active && st->scrub_dir != 0 &&
+                         !ui_time_reached(st->now_ms, st->scrub_until)) ? 1u : 0u;
     uint16_t unity_raw = (cfg->unity_14bit >= 8192u && cfg->unity_14bit < 16383u)
                              ? cfg->unity_14bit : 12288u;
     int32_t tx = 8, ty = 81, tw = 304, th = 69;
@@ -674,7 +726,8 @@ static void draw_page_fader(const ui_state *st, const resona_ui *ui,
 
 static void draw_toast(const ui_state *st, const resona_ui *ui)
 {
-    if (st->toast_until > st->now_ms && st->toast_text[0] != '\0') {
+    if (st->toast_active && !ui_time_reached(st->now_ms, st->toast_until) &&
+        st->toast_text[0] != '\0') {
         int32_t tw = ui_text_width(1, st->toast_text) + 20;
         if (tw < 88) {
             tw = 88;
@@ -706,8 +759,10 @@ int ui_init(ui_state *st, const resona_platform *P)
     st->fine_mode = 0u;
     st->prev_focused = 0u;
     st->scrub_dir = 0;
+    st->scrub_active = 0u;
     st->scrub_until = 0u;
     st->now_ms = 0u;
+    st->toast_active = 0u;
     st->toast_until = 0u;
     st->toast_alert = 0u;
     st->toast_text[0] = '\0';
@@ -743,13 +798,15 @@ void ui_frame(ui_state *st, uint32_t ms)
     st->now_ms += ms;
 
     /* Expire timed toast & scrub badge */
-    if (st->toast_until != 0u && st->now_ms >= st->toast_until) {
+    if (st->toast_active && ui_time_reached(st->now_ms, st->toast_until)) {
+        st->toast_active = 0u;
         st->toast_until = 0u;
         st->toast_text[0] = '\0';
         st->full_dirty = 1u;
     }
-    if (st->scrub_until != 0u && st->now_ms >= st->scrub_until) {
+    if (st->scrub_active && ui_time_reached(st->now_ms, st->scrub_until)) {
         st->scrub_dir = 0;
+        st->scrub_active = 0u;
         st->scrub_until = 0u;
         st->full_dirty = 1u;
     }
@@ -788,13 +845,14 @@ void ui_frame(ui_state *st, uint32_t ms)
     }
 
     /* Fast path: partial dirty-rect update when only fader moves */
-    if (!st->full_dirty && st->toast_until == 0u &&
+    if (!st->full_dirty && !st->toast_active &&
         changed[DAW_REGION_FADER] && !changed[DAW_REGION_STRIPS] &&
         !changed[DAW_REGION_HEADER] && !changed[DAW_REGION_STATUS]) {
         char level[20];
         uint8_t flags = v->strip[v->focused & 7u].flags;
         draw_fader_bay(st, ui, v, cfg);
-        ui_fill(ui, 168, 24, 146, 22, COL_BG);
+        /* Keep clear rect at x >= 186 so a 9-char 3x track name (ends at x=172) is never clipped */
+        ui_fill(ui, 186, 24, 128, 22, COL_BG);
         format_level_text(st->P, v, cfg, level, sizeof(level));
         ui_text_right(ui, 310, 27, 2,
                       (v->touch != DAW_TOUCH_STATE_OFF)
@@ -812,7 +870,7 @@ void ui_frame(ui_state *st, uint32_t ms)
     /* Full frame redraw */
     draw_header(st, ui, v);
     draw_page_fader(st, ui, v, cfg);
-    if (st->toast_until > st->now_ms) {
+    if (st->toast_active && !ui_time_reached(st->now_ms, st->toast_until)) {
         draw_toast(st, ui);
     }
 

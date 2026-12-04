@@ -42,7 +42,7 @@ Bidirectional **Mackie Control Universal (MCU)** & **PreSonus FaderPort 8 (FP8)*
 
 ## Build, Test & Install
 
-### Run Host Unit Tests (491 checks)
+### Run Host Unit Tests (551 checks)
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\tests\run.ps1
 ```
@@ -69,3 +69,6 @@ resona-lab app restore-factory
 - [Architecture Overview](docs/design/pass1-architecture.md)
 - [Keymap & Module Contracts](docs/design/keymap-and-contracts.md)
 - [Resona Box Firmware 1.05 Known Issues](docs/firmware-1.05-issues.md)
+
+## License
+Released under the [MIT License](LICENSE).

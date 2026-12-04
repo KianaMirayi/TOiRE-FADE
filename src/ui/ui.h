@@ -28,10 +28,12 @@ typedef struct {
 
     /* Timeline rewind/forward visual feedback (E1 turn) */
     int8_t   scrub_dir;
+    uint8_t  scrub_active;
     uint32_t scrub_until;
 
     /* Timers (driven by ui_frame ms) */
     uint32_t now_ms;
+    uint8_t  toast_active;
     uint32_t toast_until;
     uint8_t  toast_alert;
     char     toast_text[24];

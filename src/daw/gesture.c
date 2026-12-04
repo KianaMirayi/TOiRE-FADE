@@ -36,12 +36,17 @@ int gesture_feed(gesture_state *gs, const resona_app_event *ev, gesture *out)
     out->encoder = 0u;
     out->held = 0u;
     out->value = 0;
-    out->held = 0u;
 
     switch (ev->kind) {
     case RESONA_APP_EV_KEY: {
-        uint8_t k = (uint8_t)(ev->u.key.key & 1u);
-        uint8_t other = (uint8_t)(k ^ 1u);
+        uint8_t k;
+        uint8_t other;
+
+        if (ev->u.key.key >= 2u) {
+            return 0;
+        }
+        k = ev->u.key.key;
+        other = (uint8_t)(k ^ 1u);
 
         if (ev->u.key.down) {
             gs->down[k] = 1u;
@@ -56,8 +61,14 @@ int gesture_feed(gesture_state *gs, const resona_app_event *ev, gesture *out)
     }
 
     case RESONA_APP_EV_INPUT: {
-        uint8_t enc = (uint8_t)(ev->u.input.input & 1u);
-        uint8_t other = (uint8_t)(enc ^ 1u);
+        uint8_t enc;
+        uint8_t other;
+
+        if (ev->u.input.input >= 2u) {
+            return 0;
+        }
+        enc = ev->u.input.input;
+        other = (uint8_t)(enc ^ 1u);
 
         if (ev->u.input.kind == RESONA_EVENT_TURN) {
             int32_t d = ev->u.input.value;

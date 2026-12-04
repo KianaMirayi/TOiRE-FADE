@@ -5,6 +5,7 @@
  * No framework: one binary, counters, exit code.  Everything here runs on the host with a
  * fake platform table, which is the whole point of keeping mcu/ and daw/ free of UI code.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include "store.h"
 #include "gesture.h"
 #include "daw.h"
+#include "ui.h"
 
 static int g_failed;
 static int g_checked;
@@ -70,15 +72,124 @@ static int fake_store_write(uint32_t offset, const void *src, uint32_t len)
 }
 
 static resona_platform g_platform;
+static resona_ui g_ui_canvas;
+static uint16_t g_fb[320u * 172u];
+static uint32_t g_present_full;
+static uint32_t g_present_partial;
+static uint32_t g_rect_calls;
+static uint32_t g_rgb_calls;
+static int32_t  g_last_present_x;
+static int32_t  g_last_present_y;
+static int32_t  g_last_present_w;
+static int32_t  g_last_present_h;
+static int32_t  g_clear_min_x_in_name_band;
+
+static void ui_metrics_reset(void)
+{
+    g_present_full = 0u;
+    g_present_partial = 0u;
+    g_rect_calls = 0u;
+    g_rgb_calls = 0u;
+    g_last_present_x = 0;
+    g_last_present_y = 0;
+    g_last_present_w = 0;
+    g_last_present_h = 0;
+    g_clear_min_x_in_name_band = 320;
+}
+
+static int fake_format(char *out, uint32_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    int r;
+
+    if (!out || cap == 0u) {
+        return 0;
+    }
+    va_start(ap, fmt);
+    r = vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+static void fake_ui_clear(void *ctx, uint16_t color)
+{
+    (void)ctx;
+    (void)color;
+    ++g_rect_calls;
+}
+
+static void fake_ui_rect(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint16_t color)
+{
+    (void)ctx;
+    ++g_rect_calls;
+    if (color == 0x0841u && y >= 22 && y <= 46 && w >= 64 && h >= 18) {
+        if (x < g_clear_min_x_in_name_band) {
+            g_clear_min_x_in_name_band = x;
+        }
+    }
+}
+
+static void fake_ui_text(void *ctx, int32_t x, int32_t y, uint32_t scale, uint16_t color,
+                         const char *s)
+{
+    (void)ctx;
+    (void)x;
+    (void)y;
+    (void)scale;
+    (void)color;
+    (void)s;
+}
+
+static resona_ui *fake_screen_begin(uint16_t **pixels, uint32_t *stride_px)
+{
+    if (pixels) {
+        *pixels = g_fb;
+    }
+    if (stride_px) {
+        *stride_px = 320u;
+    }
+    return &g_ui_canvas;
+}
+
+static void fake_screen_present(int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    g_last_present_x = x;
+    g_last_present_y = y;
+    g_last_present_w = w;
+    g_last_present_h = h;
+    if (x == 0 && y == 0 && w == 320 && h == 172) {
+        ++g_present_full;
+    } else {
+        ++g_present_partial;
+    }
+}
+
+static int fake_rgb_set(const resona_rgb_config *cfg)
+{
+    (void)cfg;
+    ++g_rgb_calls;
+    return RESONA_OK;
+}
 
 static const resona_platform *fake_platform(void)
 {
     memset(&g_platform, 0, sizeof g_platform);
+    memset(&g_ui_canvas, 0, sizeof g_ui_canvas);
+    g_ui_canvas.width = 320u;
+    g_ui_canvas.height = 172u;
+    g_ui_canvas.clear = fake_ui_clear;
+    g_ui_canvas.rect = fake_ui_rect;
+    g_ui_canvas.text = fake_ui_text;
+
     g_platform.version = RESONA_PLATFORM_VERSION;
     g_platform.size = (uint32_t)sizeof g_platform;
     g_platform.midi_send = fake_midi_send;
     g_platform.app_store_read = fake_store_read;
     g_platform.app_store_write = fake_store_write;
+    g_platform.format = fake_format;
+    g_platform.screen_begin = fake_screen_begin;
+    g_platform.screen_present = fake_screen_present;
+    g_platform.rgb_set = fake_rgb_set;
     return &g_platform;
 }
 
@@ -177,6 +288,26 @@ static void test_mcu(void)
     CHECK(mcu_build_jog(5, buf) == 3 && buf[0] == 0xB0 && buf[1] == MCU_CC_JOG && buf[2] == 5,
           "build jog");
     CHECK(mcu_build_jog(0, buf) == 0, "jog zero sends nothing");
+
+    /* Audit P1-6: LCD SysEx boundary cases (near end, out-of-range offset, empty payload). */
+    {
+        uint8_t lcd_tail[64];
+        const uint8_t lcd_oob[] = {0xF0, 0x00, 0x00, 0x66, 0x14, 0x12, 200u, 'X', 0xF7};
+        const uint8_t lcd_empty[] = {0xF0, 0x00, 0x00, 0x66, 0x14, 0x12, 0x00, 0xF7};
+        uint32_t i;
+        lcd_tail[0] = 0xF0; lcd_tail[1] = 0x00; lcd_tail[2] = 0x00;
+        lcd_tail[3] = 0x66; lcd_tail[4] = 0x14; lcd_tail[5] = 0x12; lcd_tail[6] = 100u;
+        for (i = 0u; i < 56u; ++i) {
+            lcd_tail[7u + i] = 'Z';
+        }
+        lcd_tail[63] = 0xF7;
+        CHECK(mcu_parse(lcd_tail, 64u, &m) == 1 && m.kind == MCU_IN_LCD && m.lcd_pos == 100u && m.lcd_len == 56u,
+              "LCD near-end SysEx (pos=100, len=56) parses without overflow");
+        CHECK(mcu_parse(lcd_oob, (uint32_t)sizeof lcd_oob, &m) == 1 && m.lcd_pos == 200u,
+              "LCD pos=200 parses safely (clamped by daw apply_lcd)");
+        CHECK(mcu_parse(lcd_empty, (uint32_t)sizeof lcd_empty, &m) == 0,
+              "LCD len=8 (0 chars) is safely rejected");
+    }
 }
 
 /* ---- store ---------------------------------------------------------------------------- */
@@ -275,6 +406,7 @@ static void test_gesture(void)
     ev.u.input.kind = RESONA_EVENT_CLICK;
     CHECK(gesture_feed(&gs, &ev, &g) == 0, "R1: the click of a turned press is swallowed");
     ev.kind = RESONA_APP_EV_KEY;
+    ev.u.key.key = 0;
     ev.u.key.down = 0;
     CHECK(gesture_feed(&gs, &ev, &g) == 1 && g.kind == G_HOLD_END, "release -> G_HOLD_END");
 
@@ -341,6 +473,245 @@ static void test_gesture(void)
     ev.u.input.input = 1;
     ev.u.input.kind = RESONA_EVENT_CLICK;
     CHECK(gesture_feed(&gs, &ev, &g) == 0, "releasing E2 after rewind swallows stray play/stop click");
+
+    /* Footswitches / keys >= 2 must be ignored instead of aliasing onto E1/E2 via (& 1u). */
+    gesture_reset(&gs);
+    memset(&ev, 0, sizeof ev);
+    ev.kind = RESONA_APP_EV_KEY;
+    ev.u.key.key = 2u;
+    ev.u.key.down = 1u;
+    CHECK(gesture_feed(&gs, &ev, &g) == 0 && gs.down[0] == 0u && gs.down[1] == 0u,
+          "footswitch EV_KEY key=2 is ignored and does not alias E1");
+    memset(&ev, 0, sizeof ev);
+    ev.kind = RESONA_APP_EV_INPUT;
+    ev.u.input.input = 2u;
+    ev.u.input.kind = RESONA_EVENT_CLICK;
+    CHECK(gesture_feed(&gs, &ev, &g) == 0,
+          "footswitch EV_INPUT input=2 is ignored and does not alias E1");
+}
+
+/* ---- audit regressions (P0/P1/P2) ----------------------------------------------------- */
+static void test_audit_regressions(void)
+{
+    resona_app_event ev;
+    const uint8_t alive[3] = {0x90, MCU_SELECT_BASE, 0x7F};
+    const uint8_t solo_on[3] = {0x90, MCU_SOLO_BASE, 0x7F};
+    const uint8_t clip_m[2] = {0xD0, MCU_METER_CLIP};
+
+    printf("audit regressions\n");
+
+    /* P0-1: uint32_t now_ms wrap-around across 0xFFFFFFFF for all timers. */
+    {
+        static const uint32_t kStarts[2] = {0xFFFFFFC0u, 0xFFFFFFFEu};
+        uint32_t idx;
+        for (idx = 0u; idx < 2u; ++idx) {
+            uint32_t base = kStarts[idx];
+            daw_init(fake_platform(), 0, 0);
+            feed_midi(&ev, alive, 3u, base);
+            sent_reset();
+
+            /* Rewind 55 ms */
+            daw_rewind(-1);
+            CHECK(sent_has(0x90, MCU_REWIND, 0x7F), "wrap: rewind engages");
+            sent_reset();
+            daw_frame(1);
+            CHECK(!sent_has(0x90, MCU_REWIND, 0x00), "wrap: rewind does not release at +1 ms");
+            daw_frame(54);
+            CHECK(sent_has(0x90, MCU_REWIND, 0x00), "wrap: rewind releases at +55 ms");
+
+            /* Select 120 ms + Probe 65 ms */
+            daw_init(fake_platform(), 0, 0);
+            feed_midi(&ev, alive, 3u, base);
+            sent_reset();
+            daw_select_strip(2u);
+            daw_frame(1);
+            CHECK(!sent_has(0x90, (uint8_t)(MCU_SELECT_BASE + 2u), 0x7F),
+                  "wrap: select does not fire at +1 ms");
+            daw_frame(119);
+            CHECK(sent_has(0x90, (uint8_t)(MCU_SELECT_BASE + 2u), 0x7F),
+                  "wrap: select fires at +120 ms");
+            CHECK(sent_has(0x90, (uint8_t)(MCU_FADER_TOUCH_BASE + 2u), 0x7F),
+                  "wrap: select starts 65 ms probe");
+            sent_reset();
+            daw_frame(1);
+            CHECK(!sent_has(0x90, (uint8_t)(MCU_FADER_TOUCH_BASE + 2u), 0x00),
+                  "wrap: probe does not end at +1 ms");
+            daw_frame(64);
+            CHECK(sent_has(0x90, (uint8_t)(MCU_FADER_TOUCH_BASE + 2u), 0x00),
+                  "wrap: probe ends cleanly at +65 ms");
+
+            /* Clip 1000 ms */
+            daw_init(fake_platform(), 0, 0);
+            feed_midi(&ev, clip_m, 2u, base);
+            CHECK((daw_view_get()->strip[0].flags & DAW_CLIP) != 0u, "wrap: clip latched");
+            daw_frame(1);
+            CHECK((daw_view_get()->strip[0].flags & DAW_CLIP) != 0u, "wrap: clip holds at +1 ms");
+            daw_frame(999);
+            CHECK((daw_view_get()->strip[0].flags & DAW_CLIP) == 0u, "wrap: clip clears at +1000 ms");
+
+            /* SOLO -> MUTE 85 ms */
+            daw_init(fake_platform(), 0, 0);
+            feed_midi(&ev, solo_on, 3u, base);
+            sent_reset();
+            daw_cycle_solo_mute();
+            CHECK(sent_has(0x90, MCU_SOLO_BASE, 0x7F), "wrap: SOLO->MUTE clears SOLO");
+            sent_reset();
+            daw_frame(1);
+            CHECK(!sent_has(0x90, MCU_MUTE_BASE, 0x7F), "wrap: pending_mute does not fire at +1 ms");
+            daw_frame(84);
+            CHECK(sent_has(0x90, MCU_MUTE_BASE, 0x7F), "wrap: pending_mute fires at +85 ms");
+
+            /* Fader sync 50 ms guard */
+            daw_init(fake_platform(), 0, 0);
+            feed_midi(&ev, alive, 3u, base);
+            sent_reset();
+            daw_fader_turn(1, 0);
+            CHECK((daw_view_get()->strip[0].flags & DAW_FADER_KNOWN) == 0u,
+                  "wrap: fader sync arms 50 ms probe");
+            daw_frame(1);
+            daw_fader_turn(1, 0);
+            CHECK((daw_view_get()->strip[0].flags & DAW_FADER_KNOWN) == 0u,
+                  "wrap: fader sync still waiting at +1 ms");
+            daw_frame(49);
+            daw_fader_turn(1, 0);
+            CHECK((daw_view_get()->strip[0].flags & DAW_FADER_KNOWN) != 0u,
+                  "wrap: fader sync unlocks cleanly at +50 ms");
+        }
+    }
+
+    /* P1-1: Rapid double-click E1 within 85 ms settles to NORMAL instead of re-entering SOLO. */
+    {
+        daw_init(fake_platform(), 0, 0);
+        feed_midi(&ev, solo_on, 3u, 1000u);
+        sent_reset();
+        daw_cycle_solo_mute();
+        CHECK(sent_has(0x90, MCU_SOLO_BASE, 0x7F), "double-click E1: click 1 clears SOLO");
+        sent_reset();
+        daw_frame(40);
+        daw_cycle_solo_mute();
+        CHECK(g_sent_count == 0u, "double-click E1: click 2 cancels pending MUTE without re-sending SOLO");
+        daw_frame(200);
+        CHECK(g_sent_count == 0u, "double-click E1: no deferred MUTE sent after cancellation");
+        CHECK((daw_view_get()->strip[0].flags & (DAW_SOLO | DAW_MUTE)) == 0u,
+              "double-click E1: final state is NORMAL");
+    }
+
+    /* P1-2: USB disconnect & Go-Offline drop all pending timers and never send stale MIDI. */
+    {
+        const uint8_t offline[] = {0xF0, 0x00, 0x00, 0x66, 0x14, 0x0F, 0x7F, 0xF7};
+        /* Case A: USB disconnect */
+        daw_init(fake_platform(), 0, 0);
+        feed_midi(&ev, solo_on, 3u, 2000u);
+        daw_cycle_solo_mute(); /* arms pending_mute */
+        daw_rewind(-1);        /* arms rew_note */
+        daw_select_strip(1u);  /* arms select_pending */
+        sent_reset();
+        memset(&ev, 0, sizeof ev);
+        ev.kind = RESONA_APP_EV_CHANGED;
+        ev.time_ms = 2010u;
+        ev.u.changed.what = RESONA_CHANGED_USB;
+        ev.u.changed.index = 0u;
+        daw_event(&ev);
+        daw_frame(250);
+        CHECK(g_sent_count == 0u, "USB disconnect: zero stale MIDI sent after disconnect");
+        CHECK((daw_view_get()->strip[0].flags & DAW_MUTE) == 0u,
+              "USB disconnect: no fake DAW_MUTE flag set");
+        CHECK(daw_view_get()->link == DAW_LINK_NO_HOST, "USB disconnect: link is NO_HOST");
+
+        /* Case B: Go-Offline SysEx */
+        daw_init(fake_platform(), 0, 0);
+        feed_midi(&ev, solo_on, 3u, 3000u);
+        daw_fader_turn(1, 0);  /* arms probe */
+        daw_cycle_solo_mute(); /* arms pending_mute */
+        sent_reset();
+        feed_midi(&ev, offline, (uint32_t)sizeof offline, 3010u);
+        daw_frame(250);
+        CHECK(g_sent_count == 0u, "Go-Offline: zero stale MIDI sent after offline");
+        CHECK((daw_view_get()->strip[0].flags & DAW_MUTE) == 0u,
+              "Go-Offline: no fake DAW_MUTE flag set");
+    }
+
+    /* P1-3 & P1-6: Fast-path dirty region isolation + UI partial present + non-dB filtering. */
+    {
+        ui_state ui;
+        const uint8_t pb0[3] = {0xE0, 0x00, 0x40};
+        const uint8_t fp8_name9[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x00, 0x00,
+            'V', 'o', 'c', 'a', 'l', 'L', 'e', 'a', 'd', 0xF7 /* 9 chars at 3x scale -> x=172 */
+        };
+        const uint8_t fp8_pan[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x02, 0x00, 'L', '5', '0', 0xF7
+        };
+        const uint8_t fp8_ver[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x02, 0x00, '1', '.', '2', '.', '3', 0xF7
+        };
+        const uint8_t fp8_huge[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x02, 0x00, '-', '1', '5', '0', '0', 0xF7
+        };
+        const uint8_t fp8_plus12[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x02, 0x00, '+', '1', '2', '.', '0', 0xF7
+        };
+        const uint8_t fp8_negoo[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x02, 0x00, '-', 'o', 'o', 0xF7
+        };
+        uint16_t before_strips;
+        uint16_t before_fader;
+        uint16_t saved_fader;
+        int step;
+
+        daw_init(fake_platform(), 0, 0);
+        CHECK(ui_init(&ui, fake_platform()) == RESONA_OK, "ui_init succeeds");
+        feed_midi(&ev, fp8_name9, (uint32_t)sizeof fp8_name9, 4000u);
+        feed_midi(&ev, pb0, 3u, 4001u);
+
+        /* Reject Pan "L50", timecode "1.2.3", out-of-range "-1500"; accept "+12.0" and "-oo". */
+        saved_fader = daw_view_get()->strip[0].fader;
+        feed_midi(&ev, fp8_pan, (uint32_t)sizeof fp8_pan, 4002u);
+        CHECK(daw_view_get()->strip[0].fader == saved_fader, "parse_db: rejects Pan L50");
+        feed_midi(&ev, fp8_ver, (uint32_t)sizeof fp8_ver, 4003u);
+        CHECK(daw_view_get()->strip[0].fader == saved_fader, "parse_db: rejects 1.2.3");
+        feed_midi(&ev, fp8_huge, (uint32_t)sizeof fp8_huge, 4004u);
+        CHECK(daw_view_get()->strip[0].fader == saved_fader, "parse_db: rejects -1500");
+        feed_midi(&ev, fp8_plus12, (uint32_t)sizeof fp8_plus12, 4005u);
+        CHECK(daw_view_get()->strip[0].fader == 16383u, "parse_db: accepts +12.0 (clamped to max)");
+        feed_midi(&ev, fp8_negoo, (uint32_t)sizeof fp8_negoo, 4006u);
+        CHECK(daw_view_get()->strip[0].fader == 0u, "parse_db: accepts -oo -> 0");
+
+        /* Restore mid-scale fader and verify dirty regions & UI partial-rect fast path. */
+        feed_midi(&ev, pb0, 3u, 4010u);
+        ui_metrics_reset();
+        ui_frame(&ui, 16u);
+        CHECK(g_present_full == 1u && g_present_partial == 0u, "UI initial frame is full present");
+
+        /* First fader turn enters ACTIVE touch (bumps STATUS + FADER -> 1 full frame). */
+        daw_fader_turn(1, 0);
+        ui_frame(&ui, 16u);
+        ui_metrics_reset();
+
+        /* Subsequent fader turns while ACTIVE must bump ONLY FADER (never STRIPS) and hit fast path. */
+        before_strips = daw_view_get()->region_seq[DAW_REGION_STRIPS];
+        before_fader  = daw_view_get()->region_seq[DAW_REGION_FADER];
+        for (step = 0; step < 8; ++step) {
+            daw_frame(40u);
+            daw_fader_turn(1, 0);
+            ui_frame(&ui, 40u);
+        }
+        CHECK(daw_view_get()->region_seq[DAW_REGION_FADER] > before_fader,
+              "fast path: fader turns bump DAW_REGION_FADER");
+        CHECK(daw_view_get()->region_seq[DAW_REGION_STRIPS] == before_strips,
+              "fast path: fader turns do NOT bump DAW_REGION_STRIPS");
+        CHECK(g_present_partial == 8u && g_present_full == 0u,
+              "fast path: all 8 fader updates use partial screen_present");
+        CHECK(g_clear_min_x_in_name_band >= 186,
+              "fast path: clear rect x >= 186 never clips 9-char 3x track name");
+    }
+
+    /* Footswitch EV_KEY key=2 in daw_event must not set fine_active. */
+    {
+        daw_init(fake_platform(), 0, 0);
+        feed_key(&ev, 2u, 1u, 5000u);
+        CHECK(daw_view_get()->fine_active == 0u, "daw_event ignores footswitch key=2");
+    }
 }
 
 /* ---- daw surface ---------------------------------------------------------------------- */
@@ -803,6 +1174,7 @@ int main(int argc, char **argv)
     test_store();
     test_gesture();
     test_daw();
+    test_audit_regressions();
     test_traces(argc > 1 ? argv[1] : "tools/bench/traces");
     printf("\n%d checks, %d failed\n", g_checked, g_failed);
     return g_failed == 0 ? 0 : 1;

@@ -5,6 +5,8 @@ build/
 *.exe
 *.dll
 *.rpk
+*.png
+*.log
 __pycache__/
 *.pyc
 .resona-sdk-staging/

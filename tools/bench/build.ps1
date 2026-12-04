@@ -7,11 +7,31 @@
 # into build/bench and patched at build time, so an SDK update is picked up automatically.
 param(
     [string]$Project = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
-    [string]$Lab = 'E:\LIVTRA Creator Lab\LIVTRA Creator Lab\resona-lab.exe',
+    [string]$Lab = '',
     [string]$Gcc = 'gcc'
 )
 $ErrorActionPreference = 'Stop'
 $nl = [string][char]10
+
+function Resolve-ResonaLab([string]$Explicit) {
+    if ($Explicit) {
+        if (-not (Test-Path $Explicit)) { throw "resona-lab.exe not found at: $Explicit" }
+        return $Explicit
+    }
+    if ($env:RESONA_LAB -and (Test-Path $env:RESONA_LAB)) { return $env:RESONA_LAB }
+    $cmd = Get-Command resona-lab -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        'C:\Program Files\LIVTRA Creator Lab\resona-lab.exe',
+        'E:\LIVTRA Creator Lab\LIVTRA Creator Lab\resona-lab.exe'
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    throw 'resona-lab.exe not found. Pass -Lab <path>, set $env:RESONA_LAB, or add resona-lab to PATH.'
+}
+
+$Lab = Resolve-ResonaLab $Lab
 
 # The sources are named in the project, not guessed: the App build compiles exactly those.
 $project = (Resolve-Path $Project).Path
@@ -61,8 +81,28 @@ foreach ($s in $sources) { $incDirs += (Split-Path $s -Parent) }
 $incDirs = $incDirs | Select-Object -Unique
 $incArgs = @($incDirs | ForEach-Object { "-I$_" })
 $dll = Join-Path $out 'app-host.dll'
-$gccArgs = @('-shared', '-O1', '-w', "-I$sdk\include") + $incArgs + @('-include', $ids, $model,
-             (Join-Path $PSScriptRoot 'bench_midi.c')) + $sources + @('-lwinmm', '-o', $dll)
-& $Gcc @gccArgs
-if ($LASTEXITCODE -ne 0) { throw 'gcc failed' }
+$objDir = Join-Path $out 'obj'
+New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+
+# Compile SDK host shim & bench MIDI helper separately (upstream SDK headers are outside our control),
+# while compiling every project source with strict warnings enabled.
+$objs = @()
+foreach ($shim in @($model, (Join-Path $PSScriptRoot 'bench_midi.c'))) {
+    $obj = Join-Path $objDir ((Split-Path $shim -Leaf) + '.o')
+    $shimArgs = @('-c', '-O1', '-w', "-I$sdk\include") + $incArgs + @('-include', $ids, $shim, '-o', $obj)
+    & $Gcc @shimArgs
+    if ($LASTEXITCODE -ne 0) { throw "gcc failed on $shim" }
+    $objs += $obj
+}
+foreach ($src in $sources) {
+    $obj = Join-Path $objDir ((Split-Path $src -Leaf) + '.o')
+    $warnFlags = @('-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation')
+    $srcArgs = @('-c', '-O1') + $warnFlags + @("-I$sdk\include") + $incArgs + @('-include', $ids, $src, '-o', $obj)
+    & $Gcc @srcArgs
+    if ($LASTEXITCODE -ne 0) { throw "gcc failed on $src" }
+    $objs += $obj
+}
+$linkArgs = @('-shared', '-O1') + $objs + @('-lwinmm', '-o', $dll)
+& $Gcc @linkArgs
+if ($LASTEXITCODE -ne 0) { throw 'gcc link failed' }
 '{0} -> {1:N0} bytes ({2} sources)' -f $meta.id, (Get-Item $dll).Length, $sources.Count

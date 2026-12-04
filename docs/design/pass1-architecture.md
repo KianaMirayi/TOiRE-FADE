@@ -1,5 +1,8 @@
 # TOiRE-FADE：第一轮架构评估（Pass 1）
 
+> [!NOTE]
+> **历史设计稿说明**：本文档记录 M1 阶段的初始五页架构评估。实机固件（Firmware 1.05）验证后，产品已演进为**单页、双协议（MCU + PreSonus FaderPort 8 原生自动识别）**交互方案；当前实机键位与行为请以 [README.md](../../README.md)、`src/ui/ui.c` 和 `src/daw/daw.c` 为准，另见 [docs/firmware-1.05-issues.md](../firmware-1.05-issues.md)。
+
 > 写于 2026-12-01。基于工作区里的 SDK / 文档 / 源码实测，不是推测。
 > 每条结论后面标了出处或实测数字；拿不准的放进了「必须上机验证」清单。
 

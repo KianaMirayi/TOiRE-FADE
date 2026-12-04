@@ -75,6 +75,8 @@ typedef struct {
     uint8_t  fp8_scroll_active;
 
     uint8_t fader_known[8];
+    uint8_t fader_sync_armed[8];
+    uint8_t last_fader_turn_valid;
     uint8_t pending_mask;
     uint8_t heard;
     uint8_t mcu_dev;
@@ -90,7 +92,15 @@ typedef struct {
 
 static daw_t g;
 
+static void daw_link_down(void);
+
 /* ---- small helpers ------------------------------------------------------------------- */
+
+/* Wrap-around safe deadline check for 32-bit millisecond counters. */
+static int time_reached(uint32_t now, uint32_t due)
+{
+    return (int32_t)(now - due) >= 0;
+}
 
 static void zero(void *p, uint32_t n)
 {
@@ -267,10 +277,7 @@ static int handle_mcu_handshake(const uint8_t *data, uint32_t len)
     }
     if (data[5] == 0x0Fu && len >= 8u && data[6] == 0x7Fu) {
         /* Go Offline */
-        daw_touch_end();
-        g.heard = 0u;
-        g.view.link = DAW_LINK_NO_HOST;
-        bump(DAW_REGION_STATUS);
+        daw_link_down();
         return 1;
     }
     return 0;
@@ -389,6 +396,13 @@ static int parse_db_tenths(const char *s, uint32_t len, int32_t *out_tenths)
         ++i;
         if (i < len && s[i] >= '0' && s[i] <= '9') {
             frac = s[i] - '0';
+            ++i;
+        }
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            ++i;
+        }
+        if (i < len && s[i] == '.') {
+            return 0; /* reject version/timecode tokens like "1.2.3" */
         }
     }
     if (!has_digits || (!has_dot && !has_db)) {
@@ -447,13 +461,13 @@ static void adopt_lcd_fader_db(uint8_t s, int32_t tenths)
     }
     raw = mcu_tenth_db_to_fader(tenths, g.cfg.unity_14bit);
     g.fader_known[s] = 1u;
+    g.fader_sync_armed[s] = 0u;
     g.fader_sync_until[s] = 0u;
     g.fader_pending[s] = raw;
     set_flag(s, DAW_FADER_KNOWN, 1u);
     if (g.view.strip[s].fader != raw) {
         g.view.strip[s].fader = raw;
         bump(DAW_REGION_FADER);
-        bump(DAW_REGION_STRIPS);
     }
 }
 
@@ -606,6 +620,7 @@ static void apply_fp8_text(const mcu_in *m)
                  * never erase live dB that arrived right before initial track_num (old_num == 0). */
                 if (old_num != 0u) {
                     g.fader_known[s] = 0u;
+                    g.fader_sync_armed[s] = 0u;
                     g.fader_sync_until[s] = 0u;
                     g.view.strip[s].value[0] = '\0';
                     set_flag(s, DAW_FADER_KNOWN, 0u);
@@ -619,13 +634,17 @@ static void apply_fp8_text(const mcu_in *m)
         } else if (m->lcd_len == 0u && g.view.strip[s].track_num != 0u) {
             g.view.strip[s].track_num = 0u;
             bump(DAW_REGION_STRIPS);
+            bump(DAW_REGION_HEADER);
         }
     } else if (line == 2u || line == 3u) {
         int32_t tenths = 0;
         if (m->lcd && m->lcd_len > 0u &&
             parse_db_tenths((const char *)m->lcd, m->lcd_len, &tenths)) {
             /* Keep strip.value empty in FP8 so calibrated dB renders smoothly with " dB" unit */
-            g.view.strip[s].value[0] = '\0';
+            if (g.view.strip[s].value[0] != '\0') {
+                g.view.strip[s].value[0] = '\0';
+                bump(DAW_REGION_FADER);
+            }
             adopt_lcd_fader_db(s, tenths);
         }
     }
@@ -815,13 +834,13 @@ static void handle_fader(const mcu_in *m)
         return; /* the host echoing what we just sent: keep our value */
     }
     g.fader_known[s] = 1u;
+    g.fader_sync_armed[s] = 0u;
     g.fader_sync_until[s] = 0u;
     g.fader_pending[s] = m->fader;
     set_flag(s, DAW_FADER_KNOWN, 1u);
     if (g.view.strip[s].fader != m->fader) {
         g.view.strip[s].fader = m->fader;
         bump(DAW_REGION_FADER);
-        bump(DAW_REGION_STRIPS);
     }
 }
 
@@ -878,6 +897,32 @@ static void stop_fader_probe(void)
     }
     send_switch_state((uint8_t)(MCU_FADER_TOUCH_BASE + g.probe_strip), 0u);
     g.probe_active = 0u;
+}
+
+static void daw_link_down(void)
+{
+    uint8_t i;
+
+    /* Link is already down (USB disconnected or host went offline): drop all transient
+     * timers and pending switches locally without writing stale MIDI to a dead port. */
+    g.view.touch = DAW_TOUCH_STATE_OFF;
+    g.probe_active = 0u;
+    g.rew_note = 0u;
+    g.pending_mute_active = 0u;
+    g.fp8_follow_pending = 0u;
+    g.fp8_follow_armed = 0u;
+    g.fp8_bank_led = 0u;
+    g.fp8_scroll_active = 0u;
+    g.select_pending = 0u;
+    g.pending_mask = 0u;
+    g.last_fader_turn_valid = 0u;
+    for (i = 0u; i < 8u; ++i) {
+        g.fader_sync_armed[i] = 0u;
+        g.fader_sync_until[i] = 0u;
+    }
+    g.heard = 0u;
+    g.view.link = DAW_LINK_NO_HOST;
+    bump(DAW_REGION_STATUS);
 }
 
 static void start_fader_probe(uint8_t strip)
@@ -941,8 +986,6 @@ void daw_fader_turn(int32_t detents, int fine)
     uint32_t dt_ms;
     uint8_t s;
     int32_t value;
-    uint8_t buf[3];
-    uint32_t n;
 
     if (detents == 0) {
         return;
@@ -953,14 +996,16 @@ void daw_fader_turn(int32_t detents, int fine)
      * a 65 ms Touch-Hold probe and wait at most 50 ms (~1-2 frames, imperceptible).
      * Never lock the knob or blast 0 dB / -144 dB: fall back gently to -12.0 dB if silent. */
     if (!g.fader_known[s] && g.heard) {
-        if (g.fader_sync_until[s] == 0u) {
+        if (!g.fader_sync_armed[s]) {
             start_fader_probe(s);
+            g.fader_sync_armed[s] = 1u;
             g.fader_sync_until[s] = g.now_ms + 50u;
             return;
         }
-        if (g.now_ms < g.fader_sync_until[s]) {
+        if (!time_reached(g.now_ms, g.fader_sync_until[s])) {
             return;
         }
+        g.fader_sync_armed[s] = 0u;
         g.fader_known[s] = 1u;
         set_flag(s, DAW_FADER_KNOWN, 1u);
         g.fader_pending[s] = mcu_tenth_db_to_fader(-120, g.cfg.unity_14bit); /* safe -12.0 dB */
@@ -973,10 +1018,9 @@ void daw_fader_turn(int32_t detents, int fine)
         g.view.touch = DAW_TOUCH_STATE_CLUTCH; /* pressing mid-turn upgrades to a held window */
         bump(DAW_REGION_STATUS);
     }
-    dt_ms = (g.last_fader_turn_ms != 0u && g.now_ms >= g.last_fader_turn_ms)
-                ? (g.now_ms - g.last_fader_turn_ms)
-                : 1000u;
+    dt_ms = g.last_fader_turn_valid ? (g.now_ms - g.last_fader_turn_ms) : 1000u;
     g.last_fader_turn_ms = g.now_ms;
+    g.last_fader_turn_valid = 1u;
     g.touch_turn_ms = g.now_ms;
 
     speed = (uint32_t)(detents < 0 ? -detents : detents);
@@ -993,16 +1037,17 @@ void daw_fader_turn(int32_t detents, int fine)
         value = 16383;
     }
     g.fader_known[s] = 1u;
+    g.fader_sync_armed[s] = 0u;
     set_flag(s, DAW_FADER_KNOWN, 1u);
     g.fader_pending[s] = (uint16_t)value;
     g.pending_mask = (uint8_t)(g.pending_mask | (1u << s));
     if (g.view.strip[s].fader != (uint16_t)value) {
         g.view.strip[s].fader = (uint16_t)value;
         bump(DAW_REGION_FADER);
-        bump(DAW_REGION_STRIPS);
     }
     if ((g.now_ms - g.last_send_ms) >= g.cfg.coalesce_ms) {
-        n = mcu_build_fader(s, (uint16_t)value, buf);
+        uint8_t buf[3];
+        uint32_t n = mcu_build_fader(s, (uint16_t)value, buf);
         send_bytes(buf, n);
         g.pending_mask = (uint8_t)(g.pending_mask & (uint8_t)~(1u << s));
         g.last_send_ms = g.now_ms;
@@ -1017,13 +1062,13 @@ void daw_fader_unity(void)
         daw_touch_begin();
     }
     g.fader_known[s] = 1u;
+    g.fader_sync_armed[s] = 0u;
     set_flag(s, DAW_FADER_KNOWN, 1u);
     g.fader_pending[s] = g.cfg.unity_14bit;
     g.pending_mask = (uint8_t)(g.pending_mask | (1u << s));
     if (g.view.strip[s].fader != g.cfg.unity_14bit) {
         g.view.strip[s].fader = g.cfg.unity_14bit;
         bump(DAW_REGION_FADER);
-        bump(DAW_REGION_STRIPS);
     }
     flush_fader(s, 1);
 }
@@ -1064,6 +1109,7 @@ void daw_bank(int8_t direction)
     g.view.bank_known = 0u;
     for (i = 0u; i < 8u; ++i) {
         g.fader_known[i] = 0u;
+        g.fader_sync_armed[i] = 0u;
         g.fader_sync_until[i] = 0u;
         g.view.strip[i].track_num = 0u;
         g.view.strip[i].flags = (uint8_t)(g.view.strip[i].flags & (uint8_t)~DAW_FADER_KNOWN);
@@ -1107,6 +1153,12 @@ void daw_cycle_solo_mute(void)
     uint8_t s = g.view.focused;
     uint8_t flags = g.view.strip[s].flags;
 
+    /* Rapid double-click during the 85 ms SOLO->MUTE stagger settles directly to NORMAL
+     * instead of re-entering SOLO while the deferred MUTE has not fired yet. */
+    if (g.pending_mute_active && g.pending_mute_strip == s) {
+        g.pending_mute_active = 0u;
+        return;
+    }
     g.pending_mute_active = 0u;
     if ((flags & DAW_SOLO) != 0u) {
         /* SOLO -> MUTE: clear SOLO immediately, wait 85 ms for host LED echo.
@@ -1317,7 +1369,7 @@ void daw_event(const resona_app_event *ev)
     if (!g.P || !ev) {
         return;
     }
-    if (ev->time_ms > g.now_ms) {
+    if ((int32_t)(ev->time_ms - g.now_ms) > 0) {
         g.now_ms = ev->time_ms;
     }
 
@@ -1381,7 +1433,11 @@ void daw_event(const resona_app_event *ev)
         break;
     }
     case RESONA_APP_EV_KEY: {
-        uint8_t k = (uint8_t)(ev->u.key.key & 1u);
+        uint8_t k;
+        if (ev->u.key.key >= 2u) {
+            break;
+        }
+        k = ev->u.key.key;
         g.key_down[k] = ev->u.key.down ? 1u : 0u;
         g.view.fine_active = (uint8_t)(g.key_down[0] || g.key_down[1]);
         bump(DAW_REGION_STATUS);
@@ -1392,10 +1448,7 @@ void daw_event(const resona_app_event *ev)
     }
     case RESONA_APP_EV_CHANGED:
         if (ev->u.changed.what == RESONA_CHANGED_USB && ev->u.changed.index == 0u) {
-            daw_touch_end();
-            g.heard = 0u;
-            g.view.link = DAW_LINK_NO_HOST;
-            bump(DAW_REGION_STATUS);
+            daw_link_down();
         }
         break;
     default:
@@ -1435,7 +1488,7 @@ void daw_frame(uint32_t ms)
         }
     }
     for (s = 0u; s < 8u; ++s) {
-        if ((g.view.strip[s].flags & DAW_CLIP) != 0u && g.now_ms >= g.clip_until[s]) {
+        if ((g.view.strip[s].flags & DAW_CLIP) != 0u && time_reached(g.now_ms, g.clip_until[s])) {
             set_flag(s, DAW_CLIP, 0u);
         }
     }
@@ -1453,25 +1506,25 @@ void daw_frame(uint32_t ms)
     }
 
     if (g.probe_active &&
-        (g.now_ms >= g.probe_off_ms || g.fader_known[g.probe_strip])) {
+        (time_reached(g.now_ms, g.probe_off_ms) || g.fader_known[g.probe_strip])) {
         stop_fader_probe();
     }
 
-    if (g.rew_note != 0u && g.now_ms >= g.rew_off_ms) {
+    if (g.rew_note != 0u && time_reached(g.now_ms, g.rew_off_ms)) {
         send_switch_state(g.rew_note, 0u);
         g.rew_note = 0u;
     }
 
-    if (g.pending_mute_active && g.now_ms >= g.pending_mute_due_ms) {
+    if (g.pending_mute_active && time_reached(g.now_ms, g.pending_mute_due_ms)) {
         uint8_t ms_strip = g.pending_mute_strip;
         g.pending_mute_active = 0u;
-        if ((g.view.strip[ms_strip].flags & DAW_MUTE) == 0u) {
+        if (g.heard && (g.view.strip[ms_strip].flags & DAW_MUTE) == 0u) {
             send_switch((uint8_t)(MCU_MUTE_BASE + ms_strip));
             set_flag(ms_strip, DAW_MUTE, 1u);
         }
     }
 
-    if (g.fp8_follow_pending == 1u && g.now_ms >= g.fp8_follow_due_ms) {
+    if (g.fp8_follow_pending == 1u && time_reached(g.now_ms, g.fp8_follow_due_ms)) {
         uint8_t any_sel = 0u;
         for (s = 0u; s < 8u; ++s) {
             if ((g.view.strip[s].flags & DAW_SELECT) != 0u) {
@@ -1497,7 +1550,7 @@ void daw_frame(uint32_t ms)
         } else {
             g.fp8_follow_pending = 0u;
         }
-    } else if (g.fp8_follow_pending == 2u && g.now_ms >= g.fp8_follow_due_ms) {
+    } else if (g.fp8_follow_pending == 2u && time_reached(g.now_ms, g.fp8_follow_due_ms)) {
         uint8_t any_sel = 0u;
         g.fp8_follow_pending = 0u;
         g.fp8_follow_armed = 0u;
@@ -1513,7 +1566,7 @@ void daw_frame(uint32_t ms)
         }
     }
 
-    if (g.select_pending && g.now_ms >= g.select_due_ms) {
+    if (g.select_pending && time_reached(g.now_ms, g.select_due_ms)) {
         uint8_t f = g.view.focused;
         g.select_pending = 0u;
         g.select_sent_ms = g.now_ms;

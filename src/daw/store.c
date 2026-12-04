@@ -86,11 +86,13 @@ int daw_store_save(const struct resona_platform *P, uint32_t offset, uint32_t ca
     head.bytes = (uint16_t)sizeof(daw_config);
     head.owner = DAW_STORE_OWNER;
     head.crc = crc32(payload, (uint32_t)sizeof payload);
-    if (P->app_store_write(offset, &head, (uint32_t)sizeof head) != RESONA_OK) {
-        return -1;
-    }
+    /* Write payload before head so an interrupted write leaves old/invalid CRC instead of
+     * a committed header pointing at stale or partial payload bytes. */
     if (P->app_store_write(offset + (uint32_t)sizeof head, payload,
                            (uint32_t)sizeof payload) != RESONA_OK) {
+        return -1;
+    }
+    if (P->app_store_write(offset, &head, (uint32_t)sizeof head) != RESONA_OK) {
         return -1;
     }
     return 0;
