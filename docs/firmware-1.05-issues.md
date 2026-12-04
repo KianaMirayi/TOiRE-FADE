@@ -49,7 +49,7 @@ EV_INP in=0 kind=3 val=1   // RESONA_EVENT_LONG on SELECTOR
 
 ---
 
-## Issue #2：USB-MIDI 接收路径疑似丢弃 Pitch Bend (`0xE0`) 与 Channel Pressure (`0xD0`)（高置信度观测，待独立发包终验）
+## Issue #2：USB-MIDI 接收路径丢弃 Poly Aftertouch (`0xA0`)、Channel Pressure (`0xD0`) 与 Pitch Bend (`0xE0`)（已 100% 实机独立裸包确证）
 
 ### 1. SDK 头文件规范
 - `sdk/include/resona/platform.h`（L127, L157–L161）：
@@ -58,38 +58,43 @@ EV_INP in=0 kind=3 val=1   // RESONA_EVENT_LONG on SELECTOR
   ```
   规范明确要求完整的 SysEx 以及所有 1–3 字节通道 MIDI 消息均应通过 `RESONA_APP_EV_MIDI` 派发给 Box App。
 
-### 2. 实机表现与串口日志证据
-在 Fender Studio Pro (Studio One) 中配置 `Mackie -> Control`（`Receive From` 与 `Send To` 均独占指向 `Resona Box`），拖动轨道 1 推子、切换 Mute/Solo 并播放音频期间，Box App 在 `RESONA_APP_EV_MIDI` 入口统计收到的各类 MIDI 状态字节计数：
+### 2. 零宿主独立裸包实测证据（Windows WinMM 直发 `Resona Box`）
+完全关闭所有 DAW，直接通过 Windows WinMM `midiOutShortMsg` / `midiOutLongMsg` 向 `Resona Box` USB-MIDI OUT 依次发送全部 8 类 MIDI 消息（每条间隔 120–200 ms），并在 Box App 的 `resona_app.event()` 入口打印所有 `RESONA_APP_EV_MIDI` 原始字节，实测结果如下：
 
+| 序号 | 发送内容（Hex） | MIDI 类型 / USB-MIDI CIN | WinMM 返回值 | 实机 `RESONA_APP_EV_MIDI` 是否收到 |
+| --- | --- | --- | --- | --- |
+| 1 | `80 10 00` | Note Off（CIN `0x08`） | `0` (OK) | **收到**（`RAW_RX len=3 b=80 10 00`） |
+| 2 | `90 10 7F` | Note On（CIN `0x09`） | `0` (OK) | **收到**（`RAW_RX len=3 b=90 10 7F`） |
+| 3 | `A0 10 40` | **Poly Aftertouch（CIN `0x0A`）** | `0` (OK) | **丢弃（0 条）** |
+| 4 | `B0 30 06` | Control Change（CIN `0x0B`） | `0` (OK) | **收到**（`RAW_RX len=3 b=B0 30 06`） |
+| 5 | `C0 05` | Program Change（CIN `0x0C`） | `0` (OK) | **收到**（`RAW_RX len=2 b=C0 05 00`） |
+| 6 | `D0 0A` | **Channel Pressure（CIN `0x0D`）** | `0` (OK) | **丢弃（0 条）** |
+| 7 | `E0 00 40` | **Pitch Bend Ch 1（CIN `0x0E`）** | `0` (OK) | **丢弃（0 条）** |
+| 8 | `E1 12 55` | **Pitch Bend Ch 2（CIN `0x0E`）** | `0` (OK) | **丢弃（0 条）** |
+| 9 | `F0 00 00 66 14 12 00 41 F7` | SysEx（CIN `0x04`/`0x07`） | `0` (OK) | **收到**（`RAW_RX len=9 b=F0 00 00`） |
+| 10 | `90 11 7F` | Sentinel Note On（CIN `0x09`） | `0` (OK) | **收到**（`RAW_RX len=3 b=90 11 7F`） |
+
+串口原始截取：
 ```text
-RX syx=41 pb=0 at=0 note=23 cc=66 oth=0 known=0000
+RAW_RX len=3 b=80 10 00
+RAW_RX len=3 b=90 10 7F
+RAW_RX len=3 b=B0 30 06
+RAW_RX len=2 b=C0 05 00
+RAW_RX len=9 b=F0 00 00
+RAW_RX len=3 b=90 11 7F
 ```
 
-- `SysEx (0xF0)`：**41 条正常送达**（轨道名 LCD 正常显示）
-- `Note On/Off (0x90/0x80)`：**23 条正常送达**（Mute/Solo/Play LED 正常同步）
-- `Control Change (0xB0)`：**66 条正常送达**（V-Pot LED 环等正常同步）
-- `Pitch Bend (0xE0..0xEF)`：**0 条**（Studio One 推子位置回传完全未到达 App）
-- `Channel Pressure (0xD0..0xDF)`：**0 条**（Studio One 电平峰值表完全未到达 App）
+- **结论**：排除任何 DAW 宿主变量后，**100% 确证 Resona Box 固件 `1.05` 仅转发了 `0x80` / `0x90` / `0xB0` / `0xC0` / `0xF0`，完整丢弃了 `0xA0`（Poly Aftertouch）、`0xD0`（Channel Pressure）和 `0xE0`（Pitch Bend）**。
 
 ### 3. 对 Box App 的影响
 - **MCU 14-bit 电动推子位置无法回传**：App 无法通过标准 `0xE0` 直接获知 DAW 轨道的实时推子位置。
 - **MCU 通道电平峰值表无法跳动**：App 无法通过标准 `0xD0` 驱动实时 Peak Meter。
-- 任何依赖 Pitch Bend 或 Aftertouch 的 MIDI 控制器/合成器类 Box App 均会受影响。
+- 任何依赖 Pitch Bend 或 Aftertouch 的 MIDI 控制器 / 合成器类 Box App 均会受影响。
 
 ### 4. 当前应用层临时绕过方案
-- 利用正常送达的 `SysEx (0xF0)` 监听 DAW 写入 MCU LCD 第二行的 dB 文本（并在选轨/翻 Bank 时主动发起 65 ms 轻触探针触发 DAW 打印电平），再反向换算回 14-bit 推子值。
+- **Fender Studio Pro / Studio One**：利用正常送达的 `SysEx (0xF0)` 解析 PreSonus FaderPort 8 / MCU LCD 的实时 dB 文本并反向换算为 14-bit 推子值。
+- **Cubase 12/13/14**：在配套 `LIVTRA_TOiRE_FADE.midiremote` 中将 14-bit 推子值封装为 10 字节 SysEx（`F0 00 01 06 02 14 <strip> <lsb7> <msb7> F7`）回传给盒子。
 - 暂时移除主界面的峰值表显示。
 
-### 5. 待执行的 5 秒独立复现步骤（排除宿主因素）
-为在提交官方前达到 100% 确证（完全剥离 DAW 变量）：
-1. 关闭所有 DAW 释放 Windows WinMM 对 `Resona Box` 的独占占用；
-2. 开启 `resona-lab serial on`；
-3. 直接用脚本向 `Resona Box` USB-MIDI OUT 依次发送 4 条原始字节：
-   - `90 10 7F`（Note On）
-   - `B0 30 06`（CC）
-   - `D0 0A`（Channel Pressure，2 字节）
-   - `E0 00 40`（Pitch Bend，3 字节）
-4. 观察串口计数是否仍为 `note=1 cc=1 at=0 pb=0`。
-
-### 6. 给官方的修复建议
-- 检查固件 USB-MIDI RX 解析与过滤逻辑（尤其是 USB-MIDI CIN `0x0D` Channel Pressure 和 CIN `0x0E` Pitch Bend 的数据包路由），确保与 Note (`0x08`/`0x09`)、CC (`0x0B`)、SysEx (`0x04`–`0x07`) 一样原样转发至 `RESONA_APP_EV_MIDI`。
+### 5. 给官方的修复建议
+- 检查固件 USB-MIDI RX 解析与过滤逻辑，补齐对 USB-MIDI **CIN `0x0A`（Poly Aftertouch）、CIN `0x0D`（Channel Pressure）和 CIN `0x0E`（Pitch Bend）** 的数据包路由，确保与 Note (`0x08`/`0x09`)、CC (`0x0B`)、Program Change (`0x0C`)、SysEx (`0x04`–`0x07`) 一样原样转发至 `RESONA_APP_EV_MIDI`。
