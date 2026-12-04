@@ -35,12 +35,10 @@ Bidirectional **Mackie Control Universal (MCU)** & **PreSonus FaderPort 8 (FP8)*
 4. Click any track in the project (Track 1, Track 9, Track 17, Track 20+...) — the Box automatically snaps to that track (`FP8 LIVE`).
 
 ### Cubase 12 / 13 / 14 (Recommended: Full-Project Mouse Follow via MIDI Remote)
-Legacy Cubase `Mackie Control` locks to one 8-track bank and does not auto-bank on mouse clicks. Use the included **MIDI Remote** driver for instant unlimited-track mouse follow:
-1. Download **`TOiRE-FADE-Cubase-MIDI-Remote.zip`** from the [GitHub Releases](https://github.com/KianaMirayi/TOiRE-FADE/releases) page (or open `tools/cubase/`), then double-click:
-   - **Windows**: `install-windows.bat` (or run `powershell -ExecutionPolicy Bypass -File tools\cubase\install.ps1`)
-   - **macOS**: `install-macos.command`
+Legacy Cubase `Mackie Control` locks to one 8-track bank and does not auto-bank on mouse clicks. Use the included **MIDI Remote** package for instant unlimited-track mouse follow:
+1. Download **`LIVTRA_TOiRE_FADE.midiremote`** from the [GitHub Releases](https://github.com/KianaMirayi/TOiRE-FADE/releases) page (or `tools/cubase/LIVTRA_TOiRE_FADE.midiremote`).
 2. In Cubase, remove **`Resona Box`** from legacy **Studio → Studio Setup → Mackie Control** (to avoid port conflicts) and uncheck **`Resona Box`** under **MIDI Port Setup → In 'All MIDI Inputs'**.
-3. Open **Studio → MIDI Remote Manager → Scripts**, click **Reload Scripts** (or restart Cubase) — **`LIVTRA / TOiRE_FADE`** auto-detects `Resona Box` and follows every mouse-selected track (Audio, Instrument, Group, FX, Master Bus) with exact 14-bit fader & live dB sync.
+3. Open **Studio → MIDI Remote Manager → Scripts**, click **Import Script**, and select **`LIVTRA_TOiRE_FADE.midiremote`** (Windows & macOS). **`LIVTRA / TOiRE_FADE`** auto-detects `Resona Box` and follows every mouse-selected track (Audio, Instrument, Group, FX, Master Bus) with exact 14-bit fader & live dB sync.
 
 ### Other MCU DAWs
 1. Add a **Mackie Control** device and bind both **MIDI Input** and **MIDI Output** to **`Resona Box`**.
