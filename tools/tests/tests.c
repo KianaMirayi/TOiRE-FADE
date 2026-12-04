@@ -706,6 +706,27 @@ static void test_audit_regressions(void)
               "fast path: clear rect x >= 186 never clips 9-char 3x track name");
     }
 
+    /* Cubase MIDI Remote bridge: 0x14 exact 14-bit SysEx fader + line 3 exact dB string. */
+    {
+        const uint8_t sysex_fader[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x14, 0x00, 0x00, 0x65, 0xF7 /* 12928 (Cubase 0.0 dB) */
+        };
+        const uint8_t sysex_db3[] = {
+            0xF0, 0x00, 0x01, 0x06, 0x02, 0x12, 0x00, 0x03, 0x00, '0', '.', '0', ' ', 'd', 'B', 0xF7
+        };
+        daw_init(fake_platform(), 0, 0);
+        feed_midi(&ev, sysex_fader, (uint32_t)sizeof sysex_fader, 6000u);
+        CHECK((daw_view_get()->strip[0].flags & DAW_FADER_KNOWN) != 0u,
+              "Cubase bridge 0x14 SysEx marks fader synced");
+        CHECK(daw_view_get()->strip[0].fader == 12928u,
+              "Cubase bridge 0x14 SysEx adopts exact 14-bit value");
+        feed_midi(&ev, sysex_db3, (uint32_t)sizeof sysex_db3, 6001u);
+        CHECK(strcmp(daw_view_get()->strip[0].value, "0.0 dB") == 0,
+              "Cubase bridge line 3 sets exact host dB string");
+        CHECK(daw_view_get()->strip[0].fader == 12928u,
+              "Cubase bridge line 3 preserves exact 14-bit fader value");
+    }
+
     /* Footswitch EV_KEY key=2 in daw_event must not set fine_active. */
     {
         daw_init(fake_platform(), 0, 0);

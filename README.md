@@ -34,7 +34,16 @@ Bidirectional **Mackie Control Universal (MCU)** & **PreSonus FaderPort 8 (FP8)*
 3. Remove any duplicate `Resona Box` entries (e.g., `Mackie -> Control` or `New Keyboard`) so `FaderPort 8` has exclusive MIDI access.
 4. Click any track in the project (Track 1, Track 9, Track 17, Track 20+...) — the Box automatically snaps to that track (`FP8 LIVE`).
 
-### Cubase & Other MCU DAWs
+### Cubase 12 / 13 / 14 (Recommended: Full-Project Mouse Follow via MIDI Remote)
+Legacy Cubase `Mackie Control` locks to one 8-track bank and does not auto-bank on mouse clicks. Use the included **MIDI Remote** script for instant unlimited-track mouse follow:
+1. Run the installer script:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\cubase\install.ps1
+   ```
+2. In Cubase, remove **`Resona Box`** from legacy **Studio → Studio Setup → Mackie Control** (to avoid port conflicts) and uncheck **`Resona Box`** under **MIDI Port Setup → In 'All MIDI Inputs'**.
+3. Open **Studio → MIDI Remote Manager → Scripts**, click **Reload Scripts** (or restart Cubase) — **`LIVTRA / TOiRE_FADE`** auto-detects `Resona Box` and follows every mouse-selected track (Audio, Instrument, Group, FX, Master Bus) with exact 14-bit fader & live dB sync.
+
+### Other MCU DAWs
 1. Add a **Mackie Control** device and bind both **MIDI Input** and **MIDI Output** to **`Resona Box`**.
 2. The Box automatically detects MCU traffic (`MCU LIVE`).
 
@@ -42,7 +51,7 @@ Bidirectional **Mackie Control Universal (MCU)** & **PreSonus FaderPort 8 (FP8)*
 
 ## Build, Test & Install
 
-### Run Host Unit Tests (551 checks)
+### Run Host Unit Tests (555 checks)
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\tests\run.ps1
 ```

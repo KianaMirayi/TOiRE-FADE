@@ -37,9 +37,10 @@ int mcu_parse(const uint8_t *data, uint32_t len, mcu_in *out)
             out->lcd = data + 7u;
             return 1;
         }
-        /* PreSonus FaderPort 8/16 native scribble strip:
-         *   Text: F0 00 01 06 <02|16> 12 <strip> <line> <flags> <chars...> F7
-         *   Mode: F0 00 01 06 <02|16> 13 <strip> <mode> F7 */
+        /* PreSonus FaderPort 8/16 native scribble strip & TOiRE-FADE DAW bridge:
+         *   Text : F0 00 01 06 <02|16> 12 <strip> <line> <flags> <chars...> F7
+         *   Mode : F0 00 01 06 <02|16> 13 <strip> <mode> F7
+         *   Fader: F0 00 01 06 <02|16> 14 <strip> <lsb7> <msb7> F7 (bypasses FW 1.05 0xE0 RX drop) */
         if (len >= 9u && data[1] == 0x00u && data[2] == 0x01u && data[3] == 0x06u &&
             (data[4] == 0x02u || data[4] == 0x16u)) {
             if (data[5] == 0x12u && len >= 10u && data[6] < MCU_STRIPS) {
@@ -59,6 +60,13 @@ int mcu_parse(const uint8_t *data, uint32_t len, mcu_in *out)
                 out->kind = MCU_IN_FP8_MODE;
                 out->strip = data[6];
                 out->value = data[7];
+                return 1;
+            }
+            if (data[5] == 0x14u && len == 10u && data[6] < MCU_STRIPS &&
+                data[7] < 0x80u && data[8] < 0x80u) {
+                out->kind = MCU_IN_FADER;
+                out->strip = data[6];
+                out->fader = (uint16_t)((uint16_t)data[7] | ((uint16_t)data[8] << 7));
                 return 1;
             }
         }

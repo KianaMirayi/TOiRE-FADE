@@ -607,6 +607,9 @@ static void apply_fp8_text(const mcu_in *m)
             }
         }
         if (diff) {
+            if (g.view.touch == DAW_TOUCH_STATE_ACTIVITY && s == g.touch_strip) {
+                daw_touch_end();
+            }
             bump(DAW_REGION_STRIPS);
             bump(DAW_REGION_HEADER);
         }
@@ -636,7 +639,7 @@ static void apply_fp8_text(const mcu_in *m)
             bump(DAW_REGION_STRIPS);
             bump(DAW_REGION_HEADER);
         }
-    } else if (line == 2u || line == 3u) {
+    } else if (line == 2u) {
         int32_t tenths = 0;
         if (m->lcd && m->lcd_len > 0u &&
             parse_db_tenths((const char *)m->lcd, m->lcd_len, &tenths)) {
@@ -646,6 +649,31 @@ static void apply_fp8_text(const mcu_in *m)
                 bump(DAW_REGION_FADER);
             }
             adopt_lcd_fader_db(s, tenths);
+        }
+    } else if (line == 3u) {
+        /* Exact host-formatted dB readout (up to 7 ASCII chars, used by Cubase MIDI Remote
+         * bridge so screen shows exact host dB without overriding exact 14-bit 0x14 fader). */
+        char val[8];
+        uint32_t i;
+        uint32_t n = m->lcd_len;
+        uint8_t diff = 0u;
+        if (n > 7u) {
+            n = 7u;
+        }
+        for (i = 0u; i < n; ++i) {
+            uint8_t ch = m->lcd ? m->lcd[i] : (uint8_t)' ';
+            val[i] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : ' ';
+        }
+        val[n] = '\0';
+        for (i = 0u; i < 8u; ++i) {
+            char want = (i <= n) ? val[i] : '\0';
+            if (g.view.strip[s].value[i] != want) {
+                g.view.strip[s].value[i] = want;
+                diff = 1u;
+            }
+        }
+        if (diff) {
+            bump(DAW_REGION_FADER);
         }
     }
 }
