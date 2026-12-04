@@ -1,0 +1,11 @@
+{
+  "name": "Bench Selftest",
+  "id": "org.example.bench-selftest",
+  "version": "0.1.0",
+  "api": 1,
+  "kind": "app",
+  "description": "Proves tools/bench carries MIDI both ways: echoes a message and turns an encoder into a fader move.",
+  "sources": [
+    "src/app.c"
+  ]
+}

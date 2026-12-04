@@ -1,0 +1,15 @@
+{
+  "name": "TOiRE-FADE Linkcheck",
+  "id": "com.livtra.toire-fade-linkcheck",
+  "version": "0.1.0",
+  "api": 1,
+  "kind": "app",
+  "description": "Device-build smoke test: links mcu/ daw/ store/ gesture/ into an RV32 app so an integration mistake shows up here first.",
+  "sources": [
+    "src/app.c",
+    "../../src/mcu/mcu.c",
+    "../../src/daw/gesture.c",
+    "../../src/daw/store.c",
+    "../../src/daw/daw.c"
+  ]
+}

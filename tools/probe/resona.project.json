@@ -1,0 +1,11 @@
+{
+  "name": "TOiRE-FADE Probe",
+  "id": "com.livtra.toire-fade-probe",
+  "version": "0.1.0",
+  "api": 1,
+  "kind": "app",
+  "description": "Six measurement pages for the Resona Box hardware questions behind TOiRE-FADE: MIDI routing, DAW LED echoes, LCD segments, input timing, queue load, store block.",
+  "sources": [
+    "src/app.c"
+  ]
+}

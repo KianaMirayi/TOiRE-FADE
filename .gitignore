@@ -1,0 +1,12 @@
+build/
+**/build/
+*.o
+*.obj
+*.exe
+*.dll
+*.rpk
+__pycache__/
+*.pyc
+.resona-sdk-staging/
+.resona-sdk-backup/
+.resona-sdk-lock-*

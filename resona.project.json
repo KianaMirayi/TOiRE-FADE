@@ -1,0 +1,16 @@
+{
+  "name": "TOiRE-FADE",
+  "id": "com.livtra.toire-fade",
+  "version": "0.1.0",
+  "api": 1,
+  "description": "TOiRE-FADE: Bidirectional MCU DAW Fader & Automation Controller for Resona Box",
+  "kind": "app",
+  "sources": [
+    "src/app.cpp",
+    "src/mcu/mcu.c",
+    "src/daw/store.c",
+    "src/daw/gesture.c",
+    "src/daw/daw.c",
+    "src/ui/ui.c"
+  ]
+}
