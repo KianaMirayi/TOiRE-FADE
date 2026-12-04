@@ -6,6 +6,7 @@ build/
 *.dll
 *.rpk
 *.png
+!images/*.png
 *.log
 __pycache__/
 *.pyc

@@ -5,6 +5,12 @@
 [![Release](https://img.shields.io/github/v/release/KianaMirayi/TOiRE-FADE)](https://github.com/KianaMirayi/TOiRE-FADE/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+| FP8 原生跨 Bank 跟随 / FP8 Live Follow | 工作室绿推子调节 / Active Fader |
+| :---: | :---: |
+| ![FP8 Live Mode](images/01-fp8-live.png) | ![Active Fader](images/02-active-fader.png) |
+| **`FINE` 0.1 dB 精调模式 / Fine 0.1 dB** | **MCU 走带快退 + 循环 + Solo / Rewind & Loop** |
+| ![Fine 0.1 dB Mode](images/03-fine-mode.png) | ![MCU Rewind & Loop](images/04-rewind-loop.png) |
+
 ---
 
 <a id="中文"></a>
